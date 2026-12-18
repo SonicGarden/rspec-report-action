@@ -54,8 +54,8 @@ failures and slowest examples) as a pull request artifact, using `gh` and the
 pinned [gh-pr-artifact](https://github.com/github/gh-pr-artifact) extension
 installed on the runner.
 
-- The workflow (or job) needs `permissions: pull-requests: write` (to be
-  confirmed in CI).
+- The workflow (or job) needs `permissions: pull-requests: write`, the same
+  permission as the pull request comment (see Requirements above).
 - Viewers must enable the pull request artifacts feature preview on GitHub to
   see the report.
 - When calling the action multiple times for the same pull request, give each
