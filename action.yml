@@ -92,5 +92,5 @@ runs:
         HEAD_SHA: ${{ steps.report.outputs.pr-head-sha }}
       run: |
         gh pr-artifact --help >/dev/null 2>&1 || \
-          gh extension install github/gh-pr-artifact --pin 623c37aff99ce6b672a6aae52a7d004f62298146 # v0.5.1
+          gh extension install github/gh-pr-artifact --pin v0.5.1
         gh pr-artifact publish "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT_NAME" --body-file "$ARTIFACT_PATH" ${HEAD_SHA:+--commit "$HEAD_SHA"}
