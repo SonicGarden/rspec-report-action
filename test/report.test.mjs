@@ -5,12 +5,15 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import {
+  MAX_ARTIFACT_ITEMS,
+  buildArtifactHtml,
   buildBaseUrl,
   extractProjectBacktrace,
   formatFailureList,
   globFiles,
   markdownTable,
-  parse
+  parse,
+  resolvePrHeadSha
 } from '../report.mjs'
 
 const root = path.resolve(import.meta.dirname, '..')
@@ -379,6 +382,123 @@ describe('markdownTable', () => {
   })
 })
 
+describe('buildArtifactHtml', () => {
+  const baseUrl = 'https://github.com/owner/repo/blob/abc123'
+  const failing = parse([path.join(root, '.dummy_results-0.json')], root)
+  const passing = { ...failing, examples: [], success: true, summary: '10 examples, 0 failures' }
+
+  test('renders failures with links, details and escaped text', () => {
+    const html = buildArtifactHtml(failing, { baseUrl, profile: true })
+    assert.ok(html.startsWith('<!DOCTYPE html>'))
+    assert.ok(
+      html.includes(
+        '<a href="https://github.com/owner/repo/blob/abc123/spec/models/user_spec.rb#L18">spec/models/user_spec.rb:18</a>'
+      )
+    )
+    assert.equal(countOf(html, /<details>/g), 3)
+    assert.ok(html.includes('10 examples, 3 failures'))
+    assert.ok(html.includes('Slowest examples'))
+    assert.ok(html.includes('rspec-report-action'))
+    // Backtrace lines contain "<top (required)>", which must be escaped.
+    assert.ok(html.includes('&lt;top (required)&gt;'))
+    assert.ok(!html.includes('<top (required)>'))
+  })
+
+  test('escapes user-derived text', () => {
+    const result = {
+      ...failing,
+      examples: [
+        {
+          filePath: 'a<b>.rb',
+          lineNumber: 1,
+          description: '"quoted" & <tag>',
+          message: "<img src=x onerror='x'>",
+          backtrace: []
+        }
+      ]
+    }
+    const html = buildArtifactHtml(result, { baseUrl, profile: false })
+    assert.ok(html.includes('&quot;quoted&quot; &amp; &lt;tag&gt;'))
+    assert.ok(html.includes('&lt;img src=x onerror=&#39;x&#39;&gt;'))
+    assert.ok(!html.includes('<img'))
+  })
+
+  test('shows a success message on success', () => {
+    const html = buildArtifactHtml(passing, { baseUrl, profile: true })
+    assert.ok(html.includes('All examples passed'))
+    assert.ok(!html.includes('<details>'))
+    assert.ok(html.includes('Slowest examples'))
+  })
+
+  test('omits the slowest examples table when profile is false', () => {
+    const html = buildArtifactHtml(failing, { baseUrl, profile: false })
+    assert.ok(!html.includes('Slowest examples'))
+    assert.ok(!html.includes('<table>'))
+  })
+
+  test('hides the footer link when requested', () => {
+    const html = buildArtifactHtml(failing, {
+      baseUrl,
+      profile: true,
+      hideFooterLink: true
+    })
+    assert.ok(!html.includes('rspec-report-action'))
+  })
+
+  test('caps the failure list and summarizes the remainder', () => {
+    const many = Array.from({ length: MAX_ARTIFACT_ITEMS + 5 }, (_, i) => ({
+      filePath: 'spec/a_spec.rb',
+      lineNumber: i + 1,
+      description: `example ${i}`,
+      message: 'boom',
+      backtrace: []
+    }))
+    const html = buildArtifactHtml(
+      { ...failing, examples: many },
+      { baseUrl, profile: false }
+    )
+    assert.equal(countOf(html, /<details>/g), MAX_ARTIFACT_ITEMS)
+    assert.ok(html.includes('... and 5 more failures'))
+  })
+
+  test('contains nothing the sandboxed render frame would break', () => {
+    for (const result of [failing, passing]) {
+      const html = buildArtifactHtml(result, { baseUrl, profile: true })
+      assert.ok(!/<script/i.test(html))
+      assert.ok(!/\son\w+\s*=/i.test(html))
+      assert.ok(!/target=/i.test(html))
+      assert.ok(!/<link\b/i.test(html))
+      assert.ok(!/<img\b/i.test(html))
+      assert.ok(!/\ssrc=/i.test(html))
+      assert.ok(!/url\(/i.test(html))
+      assert.ok(!/@import/i.test(html))
+      assert.ok(!/<title/i.test(html))
+      assert.ok(!/<meta[^>]+viewport/i.test(html))
+    }
+  })
+})
+
+describe('resolvePrHeadSha', () => {
+  const eventFile = (payload) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rspec-report-test-'))
+    after(() => fs.rmSync(dir, { recursive: true, force: true }))
+    const file = path.join(dir, 'event.json')
+    fs.writeFileSync(file, JSON.stringify(payload))
+    return file
+  }
+
+  test('returns the pull request head sha', () => {
+    const file = eventFile({ pull_request: { head: { sha: 'deadbeef' } } })
+    assert.equal(resolvePrHeadSha(file), 'deadbeef')
+  })
+
+  test('returns an empty string without a pull request or event file', () => {
+    assert.equal(resolvePrHeadSha(eventFile({ ref: 'refs/heads/main' })), '')
+    assert.equal(resolvePrHeadSha(path.join(os.tmpdir(), 'nope.json')), '')
+    assert.equal(resolvePrHeadSha(''), '')
+  })
+})
+
 describe('run', () => {
   const runScript = (env) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rspec-report-test-'))
@@ -463,6 +583,37 @@ describe('run', () => {
     assert.equal(outputs.success, 'true')
     assert.equal(outputs['failure-comment-path'], '')
     assert.ok(fs.existsSync(outputs['profile-comment-path']))
+  })
+
+  test('writes the HTML artifact and outputs its path when enabled', () => {
+    const { proc, outputs } = runScript({
+      RSPEC_JSON_PATH: '.dummy_results-*.json',
+      RSPEC_ARTIFACT: 'true'
+    })
+    assert.equal(proc.status, 0)
+    assert.equal(path.basename(outputs['artifact-path']), 'artifact.html')
+    const html = fs.readFileSync(outputs['artifact-path'], 'utf-8')
+    assert.ok(html.includes('12 examples, 3 failures, 1 pending'))
+    assert.ok(html.includes('Slowest examples'))
+  })
+
+  test('omits the slowest examples from the artifact when RSPEC_PROFILE is false', () => {
+    const { outputs } = runScript({
+      RSPEC_JSON_PATH: '.dummy_results-*.json',
+      RSPEC_ARTIFACT: 'true',
+      RSPEC_PROFILE: 'false'
+    })
+    const html = fs.readFileSync(outputs['artifact-path'], 'utf-8')
+    assert.ok(!html.includes('Slowest examples'))
+  })
+
+  test('outputs an empty artifact path when disabled', () => {
+    const { proc, outputs } = runScript({
+      RSPEC_JSON_PATH: '.dummy_results-*.json'
+    })
+    assert.equal(proc.status, 0)
+    assert.equal(outputs['artifact-path'], '')
+    assert.equal(outputs['pr-head-sha'], '')
   })
 
   test('fails when json-path is missing', () => {

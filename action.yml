@@ -32,6 +32,14 @@ inputs:
     description: 'Set this to false to disable the slowest examples comment'
     default: 'true'
     required: false
+  artifact:
+    description: 'Set this to true to publish an HTML report as a pull request artifact (feature preview)'
+    default: 'false'
+    required: false
+  artifactName:
+    description: 'Name of the pull request artifact (use distinct names when calling this action multiple times per pull request)'
+    default: 'rspec-report'
+    required: false
 runs:
   using: 'composite'
   steps:
@@ -43,6 +51,8 @@ runs:
         RSPEC_TITLE: ${{ inputs.title }}
         RSPEC_HIDE_FOOTER_LINK: ${{ inputs.hideFooterLink }}
         RSPEC_PROFILE_TITLE: ${{ inputs.profileTitle }}
+        RSPEC_ARTIFACT: ${{ inputs.artifact }}
+        RSPEC_PROFILE: ${{ inputs.profile }}
 
     - name: Update failure comment
       if: inputs.comment == 'true' && steps.report.outputs.pr-number != '' && steps.report.outputs.success == 'false'
@@ -70,3 +80,17 @@ runs:
         path: ${{ steps.report.outputs.profile-comment-path }}
         number_force: ${{ steps.report.outputs.pr-number }}
         GITHUB_TOKEN: ${{ inputs.token }}
+
+    - name: Publish PR artifact
+      if: steps.report.outputs.artifact-path != '' && steps.report.outputs.pr-number != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        PR_NUMBER: ${{ steps.report.outputs.pr-number }}
+        ARTIFACT_NAME: ${{ inputs.artifactName }}
+        ARTIFACT_PATH: ${{ steps.report.outputs.artifact-path }}
+        HEAD_SHA: ${{ steps.report.outputs.pr-head-sha }}
+      run: |
+        gh pr-artifact --help >/dev/null 2>&1 || \
+          gh extension install github/gh-pr-artifact --pin v0.5.1
+        gh pr-artifact publish "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT_NAME" --body-file "$ARTIFACT_PATH" ${HEAD_SHA:+--commit "$HEAD_SHA"}

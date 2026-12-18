@@ -30,6 +30,8 @@ See [action.yml](action.yml)
 | `comment`        | Set this if want to comment report to pull request         | `true`                         | no       |
 | `profileTitle`   | Title for the slowest examples comment                     | `# Slowest examples`           | no       |
 | `profile`        | Set to `false` to disable the slowest examples comment     | `true`                         | no       |
+| `artifact`       | Set to `true` to publish an HTML report as a PR artifact   | `false`                        | no       |
+| `artifactName`   | Name of the PR artifact                                    | `rspec-report`                 | no       |
 
 ### Requirements
 
@@ -44,6 +46,22 @@ See [action.yml](action.yml)
     contents: read
     pull-requests: write
   ```
+
+### PR artifact (preview)
+
+With `artifact: 'true'`, the action also publishes an HTML report (summary,
+failures and slowest examples) as a pull request artifact, using `gh` and the
+pinned [gh-pr-artifact](https://github.com/github/gh-pr-artifact) extension
+installed on the runner.
+
+- The workflow (or job) needs `permissions: pull-requests: write`, the same
+  permission as the pull request comment (see Requirements above).
+- Viewers must enable the pull request artifacts feature preview on GitHub to
+  see the report.
+- When calling the action multiple times for the same pull request, give each
+  call a distinct `artifactName`; otherwise they overwrite each other.
+- The report includes up to 200 failures plus the slowest examples (omitted
+  when `profile` is `false`), and is published on success too.
 
 ### Upgrading from v8
 
