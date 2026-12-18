@@ -11,9 +11,11 @@ import { randomUUID } from 'node:crypto'
 export const MAX_LIST_ITEMS = 20
 const MAX_BACKTRACE_LINES = 10
 const MAX_SLOW_EXAMPLES = 10
+// Maximum number of failures rendered in the HTML artifact.
+export const MAX_ARTIFACT_ITEMS = 200
 
-const FOOTER_LINK =
-  'Reported by [rspec-report-action](https://github.com/SonicGarden/rspec-report-action)'
+const FOOTER_URL = 'https://github.com/SonicGarden/rspec-report-action'
+const FOOTER_LINK = `Reported by [rspec-report-action](${FOOTER_URL})`
 
 // ---------------------------------------------------------------------------
 // Workflow command helpers (equivalents of @actions/core)
@@ -343,16 +345,34 @@ const exampleLabel = ({ filePath, lineNumber }) => `${filePath}:${lineNumber}`
 
 // Section for a single failure inside the details block: a linked heading plus
 // one code block holding the trimmed message and, when present, the backtrace.
-function formatDetailSection(example, baseUrl) {
-  const { message, backtrace, description } = example
-  const link = `${baseUrl}/${example.filePath}#L${example.lineNumber}`
-  const heading = `### [${exampleLabel(example)}](${link}) ${description}`
+const exampleLink = ({ filePath, lineNumber }, baseUrl) =>
+  `${baseUrl}/${filePath}#L${lineNumber}`
+
+// The trimmed message followed, when present, by the project-local backtrace.
+function failureBody({ message, backtrace }) {
   const trimmedMessage = message.trim()
-  const body =
-    backtrace.length > 0
-      ? `${trimmedMessage}\n\n${backtrace.join('\n')}`
-      : trimmedMessage
-  return `${heading}\n\n${codeBlock(body)}`
+  return backtrace.length > 0
+    ? `${trimmedMessage}\n\n${backtrace.join('\n')}`
+    : trimmedMessage
+}
+
+// Cap the failures at `limit` and build the copy-friendly `path:line description`
+// lines, ending with an overflow count when some were cut.
+function failureListLines(examples, limit) {
+  const shown = examples.slice(0, limit)
+  const remaining = examples.length - shown.length
+  const lines = shown.map(
+    (example) => `${exampleLabel(example)} ${example.description}`
+  )
+  if (remaining > 0) {
+    lines.push(`... and ${remaining} more failures`)
+  }
+  return { shown, lines }
+}
+
+function formatDetailSection(example, baseUrl) {
+  const heading = `### [${exampleLabel(example)}](${exampleLink(example, baseUrl)}) ${example.description}`
+  return `${heading}\n\n${codeBlock(failureBody(example))}`
 }
 
 // Build the full Markdown for the failure list.
@@ -360,16 +380,8 @@ function formatDetailSection(example, baseUrl) {
 // (B) A single <details> block gathering all failure details.
 // The limit applies equally to both; overflow is shown as a count only.
 export function formatFailureList(examples, baseUrl, limit = MAX_LIST_ITEMS) {
-  const shown = examples.slice(0, limit)
-  const remaining = examples.length - shown.length
-
-  const listLines = shown.map(
-    (example) => `${exampleLabel(example)} ${example.description}`
-  )
-  if (remaining > 0) {
-    listLines.push(`... and ${remaining} more failures`)
-  }
-  const list = codeBlock(listLines.join('\n'))
+  const { shown, lines } = failureListLines(examples, limit)
+  const list = codeBlock(lines.join('\n'))
 
   const details = `<details><summary>Details</summary>\n\n${shown
     .map((example) => formatDetailSection(example, baseUrl))
@@ -399,15 +411,17 @@ export function markdownTable(rows) {
   ].join('\n')
 }
 
-export function examplesTable(slowExamples) {
-  return markdownTable([
-    ['Example', 'Description', 'Time in seconds'],
-    ...slowExamples.map(({ filePath, lineNumber, description, runTime }) => [
-      `${filePath}:${lineNumber}`,
-      description,
-      String(floor(runTime, 5))
-    ])
+const SLOW_EXAMPLES_HEADER = ['Example', 'Description', 'Time in seconds']
+
+const slowExampleCells = (slowExamples) =>
+  slowExamples.map((example) => [
+    exampleLabel(example),
+    example.description,
+    String(floor(example.runTime, 5))
   ])
+
+export function examplesTable(slowExamples) {
+  return markdownTable([SLOW_EXAMPLES_HEADER, ...slowExampleCells(slowExamples)])
 }
 
 // ---------------------------------------------------------------------------
@@ -441,7 +455,8 @@ function slowestExamplesSummary(result) {
   const slowTotalTime = sumRunTime(
     result.slowExamples.map(({ runTime }) => runTime)
   )
-  const percentage = (slowTotalTime / result.totalTime) * 100
+  const percentage =
+    result.totalTime > 0 ? (slowTotalTime / result.totalTime) * 100 : 0
   return `Top ${result.slowExamples.length} slowest examples (${floor(slowTotalTime, 2)} seconds, ${floor(percentage, 2)}% of total time)`
 }
 
@@ -456,12 +471,159 @@ ${examplesTable(result.slowExamples)}
 `
 }
 
+// ---------------------------------------------------------------------------
+// HTML artifact
+// The PR artifact is rendered in a sandboxed frame: no JavaScript, no external
+// resources, no <title> / viewport meta. Everything is inline CSS.
+// ---------------------------------------------------------------------------
+
+export const escapeHtml = (value) =>
+  String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+
+const ARTIFACT_STYLE = `
+  :root {
+    color-scheme: light dark;
+    --fg: #1f2328;
+    --muted: #59636e;
+    --bg: #ffffff;
+    --subtle: #f6f8fa;
+    --border: #d1d9e0;
+    --accent: #0969da;
+    --ok: #1a7f37;
+    --ng: #d1242f;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --fg: #f0f6fc;
+      --muted: #9198a1;
+      --bg: #0d1117;
+      --subtle: #151b23;
+      --border: #3d444d;
+      --accent: #4493f8;
+      --ok: #3fb950;
+      --ng: #f85149;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 16px;
+    color: var(--fg);
+    background: var(--bg);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", "Hiragino Sans", "Yu Gothic UI", Meiryo, sans-serif;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  main { max-width: 960px; margin: 0 auto; }
+  h1 { font-size: 1.5em; margin: 0 0 8px; }
+  h2 { font-size: 1.2em; margin: 24px 0 8px; padding-bottom: 4px; border-bottom: 1px solid var(--border); }
+  a { color: var(--accent); }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; }
+  pre { background: var(--subtle); padding: 8px 12px; border-radius: 6px; overflow-x: auto; margin: 0; }
+  .badge { display: inline-block; padding: 2px 12px; border-radius: 999px; border: 1px solid currentColor; font-weight: 600; }
+  .badge.ok { color: var(--ok); }
+  .badge.ng { color: var(--ng); }
+  .table-wrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid var(--border); padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--subtle); }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  details { border: 1px solid var(--border); border-radius: 6px; margin: 8px 0; }
+  summary { cursor: pointer; padding: 8px 12px; background: var(--subtle); border-radius: 6px; overflow-wrap: anywhere; }
+  details[open] > summary { border-bottom: 1px solid var(--border); border-radius: 6px 6px 0 0; }
+  details > .body { padding: 8px 12px; }
+  .footer { margin-top: 24px; color: var(--muted); font-size: 0.9em; }
+  @media (max-width: 600px) {
+    body { padding: 10px; font-size: 13px; }
+    th, td { padding: 4px 6px; }
+  }
+`
+
+function artifactFailureSection(examples, baseUrl) {
+  const { shown, lines } = failureListLines(examples, MAX_ARTIFACT_ITEMS)
+  const details = shown
+    .map(
+      (example) =>
+        `<details>\n` +
+        `<summary><a href="${escapeHtml(exampleLink(example, baseUrl))}">${escapeHtml(exampleLabel(example))}</a> ${escapeHtml(example.description)}</summary>\n` +
+        `<div class="body"><pre>${escapeHtml(failureBody(example))}</pre></div>\n` +
+        `</details>`
+    )
+    .join('\n')
+
+  return (
+    `<h2>Failures</h2>\n` +
+    `<pre>${escapeHtml(lines.join('\n'))}</pre>\n` +
+    `<h2>Details</h2>\n${details}\n`
+  )
+}
+
+const htmlRow = (tag, cells, numericLast = false) =>
+  `<tr>${cells
+    .map((cell, i) =>
+      numericLast && tag === 'td' && i === cells.length - 1
+        ? `<td class="num">${escapeHtml(cell)}</td>`
+        : `<${tag}>${escapeHtml(cell)}</${tag}>`
+    )
+    .join('')}</tr>`
+
+function artifactProfileSection(result) {
+  const rows = slowExampleCells(result.slowExamples)
+    .map((cells) => htmlRow('td', cells, true))
+    .join('\n')
+  return (
+    `<h2>Slowest examples</h2>\n` +
+    `<p>${escapeHtml(slowestExamplesSummary(result))}</p>\n` +
+    `<div class="table-wrap">\n<table>\n` +
+    `<thead>${htmlRow('th', SLOW_EXAMPLES_HEADER)}</thead>\n` +
+    `<tbody>\n${rows}\n</tbody>\n</table>\n</div>\n`
+  )
+}
+
+// Build a self-contained HTML page for the PR artifact.
+export function buildArtifactHtml(
+  result,
+  { baseUrl, profile = true, hideFooterLink = false }
+) {
+  const [status, mark] = result.success ? ['ok', '&#10003;'] : ['ng', '&#10007;']
+  const badge = `<span class="badge ${status}">${mark} ${escapeHtml(result.summary)}</span>`
+  const failures = result.success
+    ? `<p>All examples passed.</p>\n`
+    : artifactFailureSection(result.examples, baseUrl)
+  const slowest = profile ? artifactProfileSection(result) : ''
+  const footer = hideFooterLink
+    ? ''
+    : `<p class="footer">Reported by <a href="${FOOTER_URL}">rspec-report-action</a></p>\n`
+
+  return (
+    `<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n` +
+    `<style>${ARTIFACT_STYLE}</style>\n</head>\n<body>\n<main>\n` +
+    `<h1>RSpec Result</h1>\n<p>${badge}</p>\n` +
+    `${failures}${slowest}${footer}</main>\n</body>\n</html>\n`
+  )
+}
+
+function readEventPayload(eventPath) {
+  if (!eventPath || !fs.existsSync(eventPath)) return null
+  return JSON.parse(fs.readFileSync(eventPath, 'utf-8'))
+}
+
 // Resolve the issue / PR number like @actions/github's `context.issue.number`.
 export function resolvePrNumber(eventPath = process.env.GITHUB_EVENT_PATH) {
-  if (!eventPath || !fs.existsSync(eventPath)) return ''
-  const payload = JSON.parse(fs.readFileSync(eventPath, 'utf-8'))
+  const payload = readEventPayload(eventPath)
+  if (!payload) return ''
   const number = (payload.issue || payload.pull_request || payload).number
   return number ? String(number) : ''
+}
+
+// Resolve the head commit SHA of the pull request (empty when not a PR event).
+export function resolvePrHeadSha(eventPath = process.env.GITHUB_EVENT_PATH) {
+  return readEventPayload(eventPath)?.pull_request?.head?.sha ?? ''
 }
 
 // ---------------------------------------------------------------------------
@@ -490,13 +652,11 @@ export function run() {
     process.stdout.write(`${result.summary}\n`)
 
     const baseUrl = buildBaseUrl()
+    const hideFooterLink = getInput('RSPEC_HIDE_FOOTER_LINK') === 'true'
     if (!result.success && process.env.GITHUB_STEP_SUMMARY) {
       fs.appendFileSync(
         process.env.GITHUB_STEP_SUMMARY,
-        buildSummary(result, {
-          baseUrl,
-          hideFooterLink: getInput('RSPEC_HIDE_FOOTER_LINK') === 'true'
-        })
+        buildSummary(result, { baseUrl, hideFooterLink })
       )
     }
 
@@ -520,10 +680,27 @@ export function run() {
       buildProfileComment(result, { title: profileTitle })
     )
 
+    let artifactPath = ''
+    let headSha = ''
+    if (getInput('RSPEC_ARTIFACT') === 'true') {
+      artifactPath = path.join(outDir, 'artifact.html')
+      fs.writeFileSync(
+        artifactPath,
+        buildArtifactHtml(result, {
+          baseUrl,
+          profile: getInput('RSPEC_PROFILE') !== 'false',
+          hideFooterLink
+        })
+      )
+      headSha = resolvePrHeadSha()
+    }
+
     setOutput('success', String(result.success))
     setOutput('pr-number', resolvePrNumber())
     setOutput('failure-comment-path', failureCommentPath)
     setOutput('profile-comment-path', profileCommentPath)
+    setOutput('artifact-path', artifactPath)
+    setOutput('pr-head-sha', headSha)
   } catch (error) {
     setFailed(error instanceof Error ? error.message : String(error))
   }
