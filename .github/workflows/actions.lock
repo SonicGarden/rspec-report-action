@@ -6,8 +6,8 @@ workflows:
     '.github/workflows/release.yml': []
     '.github/workflows/test.yml':
         - 'actions/checkout@v7.0.1'
-        - 'actions/setup-node@v7.1.0'
-        - 'marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88'
+        - 'actions/setup-node@v7.2.0'
+        - 'marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe'
     '.github/workflows/verify-lockfile.yml':
         - 'actions/checkout@v7.0.1'
 dependencies:
@@ -16,13 +16,13 @@ dependencies:
         commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
         owner_id: 44036562
         repo_id: 197814629
-    'actions/setup-node@v7.1.0':
-        ref: 'v7.1.0'
-        commit: 'sha1-949feb2413d6458794dcd2491c4babbbce0c15c1'
+    'actions/setup-node@v7.2.0':
+        ref: 'v7.2.0'
+        commit: 'sha1-8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce'
         owner_id: 44036562
         repo_id: 189476904
-    'marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88':
-        ref: 'v3.0.5'
-        commit: 'sha1-5770ad5eb8f42dd2c4f34da00c94c5381e49af88'
+    'marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe':
+        ref: 'v4.0.2'
+        commit: 'sha1-c3e6139e1aa911ef0265c0fbefdcf036f68acdfe'
         owner_id: 128431
         repo_id: 223043916
